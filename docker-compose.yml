@@ -1,0 +1,102 @@
+version: '3.8'
+
+services:
+  # Redis for Account Service caching
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fintech-network
+
+  # RabbitMQ for async messaging
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"   # AMQP port
+      - "15672:15672" # Management UI
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fintech-network
+
+  # Account Service
+  account-service:
+    build:
+      context: .
+      dockerfile: account-service/Dockerfile
+    container_name: account-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/app/data/account_db;DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=TRUE
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.h2.Driver
+      SPRING_DATASOURCE_USERNAME: sa
+      SPRING_DATASOURCE_PASSWORD: ""
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    ports:
+      - "8081:8081"
+    volumes:
+      - account-data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - fintech-network
+    restart: on-failure
+
+  # Transaction Service
+  transaction-service:
+    build:
+      context: .
+      dockerfile: transaction-service/Dockerfile
+    container_name: transaction-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/app/data/transaction_db;DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=TRUE
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.h2.Driver
+      SPRING_DATASOURCE_USERNAME: sa
+      SPRING_DATASOURCE_PASSWORD: ""
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+      SERVICES_ACCOUNT-SERVICE_URL: http://account-service:8081
+    ports:
+      - "8082:8082"
+    volumes:
+      - transaction-data:/app/data
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      account-service:
+        condition: service_started
+    networks:
+      - fintech-network
+    restart: on-failure
+
+networks:
+  fintech-network:
+    driver: bridge
+
+volumes:
+  account-data:      # H2 database files for account service
+  transaction-data:  # H2 database files for transaction service
+  redis-data:
+  rabbitmq-data:
